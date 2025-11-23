@@ -4,13 +4,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/ente-io/museum/pkg/controller/emergency"
-	"github.com/gin-contrib/requestid"
-	"github.com/sirupsen/logrus"
-	"github.com/spf13/viper"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/ente-io/museum/pkg/controller/emergency"
+	"github.com/ente-io/museum/pkg/utils"
+	"github.com/gin-contrib/requestid"
+	"github.com/sirupsen/logrus"
+	"github.com/spf13/viper"
 
 	"github.com/ente-io/museum/ente"
 	"github.com/ente-io/museum/ente/jwt"
@@ -26,10 +28,12 @@ import (
 type UserHandler struct {
 	UserController      *user.UserController
 	EmergencyController *emergency.Controller
+	UserUtils           *utils.User
 }
 
 // SendOTT generates and sends an OTT to the provided email address
 func (h *UserHandler) SendOTT(c *gin.Context) {
+
 	var request ente.SendOTTRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		handler.Error(c, stacktrace.Propagate(err, ""))
@@ -40,7 +44,7 @@ func (h *UserHandler) SendOTT(c *gin.Context) {
 		handler.Error(c, stacktrace.Propagate(ente.ErrBadRequest, "Email id is missing"))
 		return
 	}
-	err := h.UserController.SendEmailOTT(c, email, request.Purpose)
+	err := h.UserController.SendEmailOTT(c, email, request.Purpose, request.Mobile)
 	if err != nil {
 		handler.Error(c, stacktrace.Propagate(err, ""))
 		return
@@ -560,18 +564,28 @@ func (h *UserHandler) SelfAccountRecovery(c *gin.Context) {
 
 // GetSRPAttributes returns the SRP attributes for a user
 func (h *UserHandler) GetSRPAttributes(c *gin.Context) {
+
 	var request ente.GetSRPAttributesRequest
 	if err := c.ShouldBindQuery(&request); err != nil {
 		handler.Error(c,
 			stacktrace.Propagate(ente.ErrBadRequest, fmt.Sprintf("Request binding failed %s", err)))
 		return
 	}
-	response, err := h.UserController.GetSRPAttributes(c, request.Email)
+	var username = request.Email
+	var err error
+	_, username, err = h.UserUtils.GetUserID(username)
+	logrus.Infof("Getting SRP attributes from USER_ID for user %s", username)
+	response, err := h.UserController.GetSRPAttributes(c, username)
 	if err != nil {
 		handler.Error(c, stacktrace.Propagate(err, ""))
-		return
+	} else {
+		logrus.WithFields(logrus.Fields{
+			"email":       username,
+			"srp_user_id": response.SRPUserID,
+		}).Info("Sending SRP attributes")
+		c.JSON(http.StatusOK, gin.H{"attributes": response})
 	}
-	c.JSON(http.StatusOK, gin.H{"attributes": response})
+
 }
 
 // SetupSRP sets the SRP attributes for a user

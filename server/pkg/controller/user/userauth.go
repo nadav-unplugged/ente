@@ -82,28 +82,10 @@ func hardcodedOTTForEmail(hardCodedOTT HardCodedOTT, email string) string {
 }
 
 // SendEmailOTT generates and sends an OTT to the provided email address
-func (c *UserController) SendEmailOTT(context *gin.Context, email string, purpose string) error {
-	if purpose == ente.ChangeEmailOTTPurpose {
-		if err := c.isEmailAlreadyUsed(email); err != nil {
-			return err
-		}
+func (c *UserController) SendEmailOTT(context *gin.Context, email string, purpose string, mobile bool) error {
+	if err := c.validateSendOTT(context, email, purpose); err != nil {
+		return err
 	}
-
-	isSignUpComplete, err := c.isSignUpComplete(email)
-	if err != nil {
-		return stacktrace.Propagate(err, "")
-	}
-	if purpose == ente.SignUpOTTPurpose && isSignUpComplete {
-		return stacktrace.Propagate(ente.ErrUserAlreadyRegistered, "user has already completed sign up process")
-	}
-	if purpose == ente.SignUpOTTPurpose && viper.GetBool("internal.disable-registration") && !isSignUpComplete {
-		return stacktrace.Propagate(ente.ErrPermissionDenied, "registration is disabled")
-	}
-
-	if purpose == ente.LoginOTTPurpose && !isSignUpComplete {
-		return stacktrace.Propagate(ente.ErrUserNotRegistered, "user has not completed sign up process")
-	}
-
 	ott, err := random.GenerateSixDigitOtp()
 	if err != nil {
 		return stacktrace.Propagate(err, "")
@@ -123,7 +105,8 @@ func (c *UserController) SendEmailOTT(context *gin.Context, email string, purpos
 		return stacktrace.Propagate(err, "")
 	}
 	// check if user has already requested for more than 10 codes in last 10mins
-	otts, _ := c.UserAuthRepo.GetValidOTTs(emailHash, auth.GetApp(context))
+	app := auth.GetApp(context)
+	otts, _ := c.UserAuthRepo.GetValidOTTs(emailHash, app)
 	if len(otts) >= OTTActiveCodeLimit {
 		msg := "Too many ott requests in a short duration"
 		go c.DiscordController.NotifyPotentialAbuse(msg)
@@ -136,8 +119,7 @@ func (c *UserController) SendEmailOTT(context *gin.Context, email string, purpos
 		if err != nil {
 			return stacktrace.Propagate(err, "")
 		}
-		log.Info("Added ott for " + emailHash + ": " + ott)
-		err = emailOTT(email, ott, purpose)
+		err = emailOTT(app, email, ott, purpose, mobile)
 		if err != nil {
 			return stacktrace.Propagate(err, "")
 		}
@@ -158,6 +140,42 @@ func (c *UserController) isEmailAlreadyUsed(email string) error {
 		return stacktrace.Propagate(err, "")
 	}
 	return nil
+}
+
+func (c *UserController) validateSendOTT(ctx *gin.Context, email string, purpose string) error {
+	if purpose == ente.ChangeEmailOTTPurpose {
+		if err := c.isEmailAlreadyUsed(email); err != nil {
+			return err
+		}
+	}
+	isSignUpComplete, err := c.isSignUpComplete(email)
+	if err != nil {
+		return stacktrace.Propagate(err, "")
+	}
+	if purpose == ente.SignUpOTTPurpose && viper.GetBool("internal.disable-registration") && !isSignUpComplete {
+		return stacktrace.Propagate(ente.ErrPermissionDenied, "registration is disabled")
+	}
+	//
+	var registrationErr error
+	if purpose == ente.SignUpOTTPurpose && isSignUpComplete {
+		registrationErr = stacktrace.Propagate(ente.ErrUserAlreadyRegistered, "user has already completed sign up process")
+	}
+	if purpose == ente.LoginOTTPurpose && !isSignUpComplete {
+		registrationErr = stacktrace.Propagate(ente.ErrUserNotRegistered, "user has not completed sign up process")
+	}
+	// if no registration error, return
+	if registrationErr == nil {
+		return registrationErr
+	}
+	// check & swallow registration information error if too many such
+	// errors are generated in a short time
+	if limiter, limitErr := c.OTTLimiter.Get(ctx, "send-ott"); limitErr != nil {
+		if limiter.Reached {
+			go c.DiscordController.NotifyPotentialAbuse("swallowing send-ott registration error")
+			return nil
+		}
+	}
+	return registrationErr
 }
 
 // isSignUpComplete checks if the user has completed the entire signup process.
@@ -214,7 +232,6 @@ func (c *UserController) verifyEmailOtt(context *gin.Context, email string, ott 
 	}
 
 	otts, err := c.UserAuthRepo.GetValidOTTs(emailHash, app)
-	log.Infof("Valid ott (app: %s) for %s are %s", app, emailHash, strings.Join(otts, ","))
 	if err != nil {
 		return stacktrace.Propagate(err, "")
 	}
@@ -243,24 +260,30 @@ func (c *UserController) verifyEmailOtt(context *gin.Context, email string, ott 
 // VerifyEmail validates that the OTT provided in the request is valid for the
 // provided email address and if yes returns the users credentials
 func (c *UserController) VerifyEmail(context *gin.Context, request ente.EmailVerificationRequest) (ente.EmailAuthorizationResponse, error) {
-	email := strings.ToLower(request.Email)
+	var emailHost = viper.GetString("unplugged.email-host")
+	email := strings.ToLower(request.Email + "@" + emailHost)
 	err := c.verifyEmailOtt(context, email, request.OTT)
 	if err != nil {
 		return ente.EmailAuthorizationResponse{}, stacktrace.Propagate(err, "")
 	}
-	return c.onVerificationSuccess(context, email, request.Source)
+	return c.OnVerificationSuccess(context, email, request.Source)
 }
 
 // ChangeEmail validates that the OTT provided in the request is valid for the
 // provided email address and if yes updates the user's existing email address
 func (c *UserController) ChangeEmail(ctx *gin.Context, request ente.EmailVerificationRequest) error {
-	email := strings.ToLower(request.Email)
-	err := c.verifyEmailOtt(ctx, email, request.OTT)
+	username := strings.ToLower(request.Email)
+	log.Infof("Changing email to %s", username)
+	err := c.verifyEmailOtt(ctx, username, request.OTT)
 	if err != nil {
-		return stacktrace.Propagate(err, "")
+		emailUsername := username + "@" + viper.GetString("unplugged.email-host")
+		err = c.verifyEmailOtt(ctx, emailUsername, request.OTT)
+		if err != nil {
+			return stacktrace.Propagate(err, "")
+		}
 	}
 
-	return c.UpdateEmail(ctx, auth.GetUserID(ctx.Request.Header), email)
+	return c.UpdateEmail(ctx, auth.GetUserID(ctx.Request.Header), username)
 }
 
 // UpdateEmail updates the email address of the user with the provided userID
@@ -365,12 +388,16 @@ func (c *UserController) TerminateSession(userID int64, token string) error {
 	return stacktrace.Propagate(c.UserAuthRepo.RemoveToken(userID, token), "")
 }
 
-func emailOTT(to string, ott string, purpose string) error {
+func emailOTT(app ente.App, to string, ott string, purpose string, mobile bool) error {
 	var templateName string
 	if purpose == ente.ChangeEmailOTTPurpose {
 		templateName = ente.ChangeEmailOTTTemplate
 	} else {
-		templateName = ente.OTTTemplate
+		if mobile && app == ente.Photos {
+			templateName = ente.OTTMobileTemplate
+		} else {
+			templateName = ente.OTTTemplate
+		}
 	}
 	subject := fmt.Sprintf("Verification code: %s", ott)
 	err := emailUtil.SendTemplatedEmail([]string{to}, "Ente", "verify@ente.io",
@@ -383,9 +410,9 @@ func emailOTT(to string, ott string, purpose string) error {
 	return nil
 }
 
-// onVerificationSuccess is called when the user has successfully verified their email address.
+// OnVerificationSuccess is called when the user has successfully verified their email address.
 // source indicates where the user came from.  It can be nil.
-func (c *UserController) onVerificationSuccess(context *gin.Context, email string, source *string) (ente.EmailAuthorizationResponse, error) {
+func (c *UserController) OnVerificationSuccess(context *gin.Context, email string, source *string) (ente.EmailAuthorizationResponse, error) {
 	isTwoFactorEnabled := false
 
 	userID, err := c.UserRepo.GetUserIDWithEmail(email)
@@ -462,7 +489,8 @@ func (c *UserController) onVerificationSuccess(context *gin.Context, email strin
 			return ente.EmailAuthorizationResponse{}, stacktrace.Propagate(err, "")
 		}
 	}
-	encryptedToken, err := crypto.GetEncryptedToken(token, keyAttributes.PublicKey)
+	var encryptedToken string
+	encryptedToken, err = crypto.GetEncryptedTokenNative(token, keyAttributes.PublicKey)
 	if err != nil {
 		return ente.EmailAuthorizationResponse{}, stacktrace.Propagate(err, "")
 	}

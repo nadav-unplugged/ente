@@ -13,8 +13,8 @@ import (
 	"github.com/ente-io/stacktrace"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/google/uuid"
-	"github.com/spf13/viper"
 	"github.com/sirupsen/logrus"
+	"github.com/spf13/viper"
 
 	"github.com/ente-io/museum/ente"
 	"github.com/ente-io/museum/pkg/utils/byteMarshaller"
@@ -72,7 +72,6 @@ func NewRepository(
 ) (repo *Repository, err error) {
 	rpId := viper.GetString("webauthn.rpid")
 	rpOrigins := viper.GetStringSlice("webauthn.rporigins")
-
 	wconfig := &webauthn.Config{
 		RPDisplayName: "Ente",
 		RPID:          rpId,
@@ -144,7 +143,7 @@ func (r *Repository) CreateBeginRegistrationData(user *ente.User) (options *prot
 	}
 
 	if len(passkeyUser.WebAuthnCredentials()) >= ente.MaxPasskeys {
-		err = stacktrace.NewError(ente.ErrMaxPasskeysReached.Error())
+		err = stacktrace.Propagate(&ente.ErrMaxPasskeysReached, "")
 		return
 	}
 

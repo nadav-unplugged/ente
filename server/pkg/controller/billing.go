@@ -285,6 +285,9 @@ func (c *BillingController) VerifySubscription(
 			}
 		}
 	}
+	if isUpgradingFromFreePlan {
+		newSubscription.UpgradedAt = time.Microseconds()
+	}
 	err = c.BillingRepo.ReplaceSubscription(
 		currentSubscription.ID,
 		newSubscription,
@@ -460,6 +463,8 @@ func (c *BillingController) getPlanForCountry(s ente.Subscription, countryCode s
 		} else if s.PaymentProvider == ente.AppStore && subProductID == plan.IOSID {
 			return plan, nil
 		} else if (s.PaymentProvider == ente.BitPay || s.PaymentProvider == ente.Paypal) && subProductID == plan.ID {
+			return plan, nil
+		} else if s.PaymentProvider == ente.Unplugged && subProductID == plan.StripeID {
 			return plan, nil
 		}
 	}

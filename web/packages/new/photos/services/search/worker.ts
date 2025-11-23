@@ -8,8 +8,8 @@ import type { Collection } from "ente-media/collection";
 import type { EnteFile } from "ente-media/file";
 import {
     fileCreationPhotoDate,
+    fileFileName,
     fileLocation,
-    filePublicMagicMetadata,
 } from "ente-media/file-metadata";
 import { nullToUndefined } from "ente-utils/transform";
 import { z } from "zod";
@@ -46,10 +46,11 @@ export class SearchWorker {
     /**
      * Fetch any state we might need when the actual search happens.
      *
-     * @param masterKey The user's master key. Web workers do not have access to
-     * session storage so this key needs to be passed to us explicitly.
+     * @param masterKey The user's master key (as a base64 string). Web workers
+     * do not have access to session storage so this key needs to be passed to
+     * us explicitly.
      */
-    async sync(masterKey: Uint8Array) {
+    async sync(masterKey: string) {
         // Let the cities fetch complete async. And do it only once per app
         // startup (this list is static and doesn't change).
         if (this.cities.length == 0) {
@@ -85,9 +86,10 @@ export class SearchWorker {
     ) {
         return suggestionsForString(
             s,
-            // Case insensitive word prefix match, considering underscores also
-            // as a word separator.
-            new RegExp("(\\b|_)" + s, "i"),
+            // Case insensitive word prefix match.  Note that \b doesn't work
+            // with unicode characters, so we use instead a set of common
+            // punctuation (and spaces) to discern the word boundary.
+            new RegExp("(^|[\\s.,!?\"'-_])" + s, "i"),
             searchString,
             this.collectionsAndFiles,
             this.people,
@@ -176,7 +178,7 @@ const fileNameSuggestion = (
     const sn = Number(s) || undefined;
 
     const fileIDs = files
-        .filter(({ id, metadata }) => id === sn || re.test(metadata.title))
+        .filter((f) => f.id === sn || re.test(fileFileName(f)))
         .map((f) => f.id);
 
     return fileIDs.length
@@ -253,8 +255,49 @@ const parseDateComponents = (
 const parseChrono = (
     s: string,
     locale: string,
-): LabelledSearchDateComponents[] =>
-    chrono
+): LabelledSearchDateComponents[] => {
+    // Use the appropriate chrono parser based on locale
+    // For US locales, use the default parser (MM/DD/YYYY)
+    // For other locales, use the GB parser (DD/MM/YYYY)
+    const isUSLocale =
+        locale.toLowerCase().includes("en-us") || locale.toLowerCase() === "en";
+
+    // Select the appropriate chrono instance based on locale
+    let chronoInstance;
+    if (isUSLocale) {
+        // For US locale, use the default chrono parser (MM/DD/YYYY)
+        chronoInstance = chrono;
+    } else {
+        // For non-US locales, use GB parser (DD/MM/YYYY) and add DD.MM.YYYY support
+        chronoInstance = new chrono.Chrono(chrono.en.GB);
+
+        // Add parser for DD.MM.YYYY format (common in Germany, Switzerland, etc.)
+        // This format uses dots as separators instead of slashes
+        chronoInstance.parsers.push({
+            pattern: () => /\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})\b/,
+            extract: (_context, match) => {
+                if (!match[1] || !match[2] || !match[3]) return null;
+
+                const day = parseInt(match[1]);
+                const month = parseInt(match[2]);
+                let year = parseInt(match[3]);
+
+                // Handle 2-digit years
+                if (year < 100) {
+                    year = year > 50 ? 1900 + year : 2000 + year;
+                }
+
+                // Validate the date
+                if (day < 1 || day > 31 || month < 1 || month > 12) {
+                    return null;
+                }
+
+                return { day, month, year };
+            },
+        });
+    }
+
+    return chronoInstance
         .parse(s)
         .map((result) => {
             const p = result.start;
@@ -285,6 +328,7 @@ const parseChrono = (
             return { components, label };
         })
         .filter((x) => x !== undefined);
+};
 
 /** chrono does not parse years like "2024", so do it manually. */
 const parseYearComponents = (s: string): LabelledSearchDateComponents[] => {
@@ -371,7 +415,7 @@ const isMatchingFile = (file: EnteFile, suggestion: SearchSuggestion) => {
             return suggestion.collectionID === file.collectionID;
 
         case "fileType":
-            return suggestion.fileType === file.metadata.fileType;
+            return suggestion.fileType == file.metadata.fileType;
 
         case "fileName":
             return suggestion.fileIDs.includes(file.id);
@@ -382,7 +426,7 @@ const isMatchingFile = (file: EnteFile, suggestion: SearchSuggestion) => {
         case "date":
             return isDateComponentsMatch(
                 suggestion.dateComponents,
-                fileCreationPhotoDate(file, filePublicMagicMetadata(file)),
+                fileCreationPhotoDate(file),
             );
 
         case "location": {
@@ -429,10 +473,6 @@ const defaultCityRadius = 10;
 const kmsPerDegree = 111.16;
 
 const isInsideLocationTag = (location: Location, locationTag: LocationTag) =>
-    // See: [Note: strict mode migration]
-    //
-    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-    // @ts-ignore
     isWithinRadius(location, locationTag.centerPoint, locationTag.radius);
 
 const isInsideCity = (location: Location, city: City) =>

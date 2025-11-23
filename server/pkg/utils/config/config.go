@@ -27,11 +27,10 @@ package config
 import (
 	"errors"
 	"fmt"
-	"os"
-	"strings"
-
 	"github.com/ente-io/stacktrace"
 	"github.com/spf13/viper"
+	"os"
+	"strings"
 )
 
 func ConfigureViper(environment string) error {

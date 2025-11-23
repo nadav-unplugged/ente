@@ -3,18 +3,14 @@ import { sidebar } from "./sidebar";
 
 // https://vitepress.dev/reference/site-config
 export default defineConfig({
+    base: "/help/", // Serve under /help path
     title: "Ente Help",
     description: "Documentation and help for Ente's products",
-    head: [["link", { rel: "icon", type: "image/png", href: "/favicon.png" }]],
+    head: [
+        ["link", { rel: "icon", type: "image/png", href: "/help/favicon.png" }],
+    ],
     cleanUrls: true,
     ignoreDeadLinks: "localhostLinks",
-    vite: {
-      build: {
-        rollupOptions: {
-          external: ['client-museum-s3.png'] // Added to handle static asset import
-        }
-      }
-    },
     themeConfig: {
         // We use the default theme (with some CSS color overrides). This
         // themeConfig block can be used to further customize the default theme.
@@ -33,6 +29,9 @@ export default defineConfig({
             },
         },
         sidebar: sidebar,
+        outline: {
+            level: [2, 3],
+        },
         socialLinks: [
             { icon: "github", link: "https://github.com/ente-io/ente/" },
             { icon: "twitter", link: "https://twitter.com/enteio" },
